@@ -1,8 +1,11 @@
-// AttackFaster 1.0.0 - Attack Faster with Any Weapon.
+// AttackFaster 1.1.0 - Attack Faster with Any Weapon.
 //
 // Plays the attack motions of the main player faster, for all 14 weapons, each with its own speed (1 to 5; the defaults are 1.5
-// for melee weapons and 1.3 for the bow and the bowguns). Charging, reloading and morphing have settings of their own and keep
-// the game's speed unless they are changed. Moving, evading, guarding, items, slinger and clutch claw are never changed.
+// for melee weapons and 1.3 for the bow and the bowguns). Reloading gets the weapon's speed too, unless that is
+// switched off. Charging and morphing have settings of their own and keep the game's speed unless they are changed. Moving,
+// evading, guarding, items, slinger and clutch claw are never changed.
+// The bow and the bowguns shoot, charge and reload with the upper body alone while the legs aim or walk: then only the upper
+// body gets faster.
 //
 // The files:
 //   Plugin.cs     this file: start and stop, what happens every frame, the settings screen, the log
@@ -39,7 +42,7 @@ namespace AttackFaster
     {
         public string Name => "AttackFaster";
         public string Author => "LoneWolfYamamoto";
-        private const string Ver = "1.0.0";
+        private const string Ver = "1.1.0";
         private const uint Build421810 = 0x66D13CB6;   // PE timestamp of game build 421810
 
         // "set the motion speed" (object, speed), the whole function
@@ -116,6 +119,7 @@ namespace AttackFaster
             _hookFn = _speed.OnSetMotionSpeed;
             _hook = Hook.Create<SetMotionSpeedFn>(setter, _hookFn);
             _speed.SetOriginal(_hook.Original);
+            _speed.Exe = exe;
             Write($"hook on exe+0x{setter - exe:X}, called by the player update at exe+0x{call - exe:X}");
             return _hook.IsEnabled ? null : "the hook could not be switched on";
         }
@@ -192,10 +196,10 @@ namespace AttackFaster
         private volatile State _state = State.Off;     // shown on the settings screen
         private volatile int _weaponNow = -1;          // shown on the settings screen
 
-        private ActionNames _names;
+        private ActionNames _names, _upperNames;
         private readonly long[] _listNow = new long[ActionNames.MaxCount];
-        private double _readAgainAt, _otherModAt;
-        private string _lastWhy;
+        private double _readAgainAt, _readUpperAgainAt, _otherModAt;
+        private string _lastWhy, _lastUpperWhy;
         private bool _dualBladesSpeedOn;
         private bool _tableStale = true;
         private volatile bool _weaponChanged, _questEnded;
@@ -267,6 +271,7 @@ namespace AttackFaster
             if (player == 0) { _state = State.Waiting; _weaponNow = -1; return; }
 
             CheckActionList(player, now);
+            CheckUpperList(player, now);
             if (now >= _otherModAt)
             {
                 _otherModAt = now + 1.0;
@@ -290,7 +295,8 @@ namespace AttackFaster
             else if (_tableStale || _speed.Table == null)
             {
                 var notes = _w != null ? new List<string>() : null;
-                _speed.Table = SpeedTable.Build(_names, _config, notes);
+                _speed.Table = SpeedTable.Build(_names, _config, notes, _upperNames);
+                _speed.UpperTable = _upperNames == null ? null : SpeedTable.Build(_upperNames, _config, notes, _names);
                 _tableStale = false;
                 if (notes != null) foreach (var n in notes) Write(n);
             }
@@ -300,10 +306,10 @@ namespace AttackFaster
 
         private void Forget()
         {
-            _names = null;
-            _speed.Names = null;
+            _names = _upperNames = null;
+            _speed.Names = _speed.UpperNames = null;
             _tableStale = true;
-            _readAgainAt = 0;
+            _readAgainAt = _readUpperAgainAt = 0;
         }
 
         // Reads the names of the weapon's actions when the list of the player is a new one. The list is compared as a whole
@@ -326,15 +332,58 @@ namespace AttackFaster
             }
             if (!ok || now < _readAgainAt) return;
             _readAgainAt = now + 0.5;
-            var full = new string[count];
-            for (int i = 0; i < count; i++)
-                if (Mem.Plausible(_listNow[i]) && Mem.TryRead(_listNow[i] + 0x20, out long text)) full[i] = Mem.TryReadName(text);
-            _names = ActionNames.From(list, _listNow.AsSpan(0, count).ToArray(), full, out string why);
+            _names = ActionNames.From(list, _listNow.AsSpan(0, count).ToArray(), ReadNames(count), out string why);
             _speed.Names = _names;
             if (_names != null) { _lastWhy = null; return; }
             if (why == _lastWhy) return;
             _lastWhy = why;
-            string s = $"the weapon's action list is not as expected, so nothing is sped up: {why}";
+            Note($"the weapon's action list is not as expected, so nothing is sped up: {why}");
+        }
+
+        // The same for the actions of the upper body. They are only used together with the list above, and only when both belong
+        // to the same weapon. When something is wrong here, the whole body's actions stay sped up.
+        private void CheckUpperList(long player, double now)
+        {
+            if (_names == null) return;
+            long list = 0; int count = 0;
+            bool ok = Mem.TryRead(player + SpeedHook.UpperList, out list) && Mem.Plausible(list) &&
+                      Mem.TryRead(player + SpeedHook.UpperCount, out count) && count >= ActionNames.UpperMinCount && count <= ActionNames.UpperMaxCount &&
+                      Mem.TryReadPointers(list, _listNow, count);
+            if (ok && _upperNames != null && _upperNames.List == list && _upperNames.Actions.Length == count &&
+                _upperNames.Actions.AsSpan().SequenceEqual(_listNow.AsSpan(0, count))) return;
+            if (_upperNames != null)
+            {
+                _upperNames = _speed.UpperNames = null;
+                _speed.UpperTable = null;
+                _tableStale = true;
+                _readUpperAgainAt = 0;
+            }
+            if (!ok || now < _readUpperAgainAt) return;
+            _readUpperAgainAt = now + 0.5;
+            var names = ActionNames.From(list, _listNow.AsSpan(0, count).ToArray(), ReadNames(count), out string why, upper: true);
+            if (names != null && names.Weapon != _names.Weapon) why = $"it belongs to weapon {names.Weapon}, the other list to weapon {_names.Weapon}";
+            if (why == null) _lastUpperWhy = null;
+            else
+            {
+                if (why != _lastUpperWhy) Note($"the list of the upper body's actions is not as expected, so shots while aiming or walking are not sped up: {why}");
+                _lastUpperWhy = why;
+                return;
+            }
+            _upperNames = _speed.UpperNames = names;
+            _tableStale = true;
+        }
+
+        // the names of the actions in _listNow; null = not readable
+        private string[] ReadNames(int count)
+        {
+            var full = new string[count];
+            for (int i = 0; i < count; i++)
+                if (Mem.Plausible(_listNow[i]) && Mem.TryRead(_listNow[i] + 0x20, out long text)) full[i] = Mem.TryReadName(text);
+            return full;
+        }
+
+        private void Note(string s)
+        {
             Write(s);
             if (_notesWritten.Add(s) && _notesWritten.Count < 10) Log.Warn("[AttackFaster] " + s);
         }
@@ -421,6 +470,12 @@ namespace AttackFaster
             bool draw = c.DrawAttacks;
             if (Ui.Check("draw", T("Draw and jump attacks", "抜刀とジャンプの攻撃も"), ref draw,
                          T("Attacks that draw the weapon and plain jump attacks get faster too.", "武器を抜く攻撃と、ふつうのジャンプ攻撃も速くします。"))) c.DrawAttacks = draw;
+            bool reloads = c.Reloads;
+            if (Ui.Check("reloads", T("Reloading", "リロードも"), ref reloads,
+                         T("Reloading gets the weapon's speed too: the bowguns, the bow's coatings, the Gunlance, and the phials of the Switch Axe and the Charge Blade." +
+                           " When off, the minimum reload speed under Advanced counts.",
+                           "リロードも武器の速さにします。ボウガン、弓のビン、ガンランス、スラッシュアックスとチャージアックスのビンに効きます。" +
+                           "オフにすると、「くわしい設定」の最低の速さになります。"))) c.Reloads = reloads;
 
             ImGui.Spacing();
             if (Ui.Fold("each", T("Each weapon", "武器ごとの速さ")))
@@ -436,7 +491,7 @@ namespace AttackFaster
                 float s = Config.Clamp(c.ChargeSpeed);
                 if (Slider("charge", T("Charging", "溜め"), ref s, Defaults.ChargeSpeed, T("Holding a charge, with every weapon that has one.", "溜めの構えの速さです。溜めのある武器すべてに効きます。"))) c.ChargeSpeed = s;
                 s = Config.Clamp(c.ReloadSpeed);
-                if (Slider("reload", T("Reloading", "リロード"), ref s, Defaults.ReloadSpeed)) c.ReloadSpeed = s;
+                if (Slider("reload", T("Minimum reload speed", "リロードの最低の速さ"), ref s, Defaults.ReloadSpeed, T("Reloading is never slower than this. It counts when the weapon's speed is lower, or when Reloading above is off.", "武器の速さがこれより遅いときや、「リロードも」がオフのときの速さです。"))) c.ReloadSpeed = s;
                 s = Config.Clamp(c.MorphSpeed);
                 if (Slider("morph", T("Morphing", "変形"), ref s, Defaults.MorphSpeed, T("The Switch Axe changing form without an attack.", "スラッシュアックスの、攻撃をともなわない変形です。"))) c.MorphSpeed = s;
                 bool log = c.WriteLog;
@@ -447,6 +502,7 @@ namespace AttackFaster
             {
                 for (int i = 0; i < Weapons.Count; i++) c.SetSpeed(i, Defaults.GetSpeed(i));
                 c.DrawAttacks = Defaults.DrawAttacks;
+                c.Reloads = Defaults.Reloads;
                 c.ChargeSpeed = Defaults.ChargeSpeed;
                 c.ReloadSpeed = Defaults.ReloadSpeed;
                 c.MorphSpeed = Defaults.MorphSpeed;
@@ -541,21 +597,22 @@ namespace AttackFaster
         {
             var sb = new StringBuilder($"Enabled {_config.Enabled};");
             foreach (var (weapon, _, _) in Rows) sb.Append($" {Weapons.All[weapon].Key} x{_config.GetSpeed(weapon):0.##}");
-            sb.Append($"; DrawAttacks {_config.DrawAttacks}, charge x{_config.ChargeSpeed:0.##}, reload x{_config.ReloadSpeed:0.##}, morph x{_config.MorphSpeed:0.##}, " +
+            sb.Append($"; DrawAttacks {_config.DrawAttacks}, reloads {_config.Reloads}, charge x{_config.ChargeSpeed:0.##}, reload at least x{_config.ReloadSpeed:0.##}, morph x{_config.MorphSpeed:0.##}, " +
                       $"single actions {_config.ActionSpeeds?.Count ?? 0}");
             return sb.ToString();
         }
 
-        // totals since the start, for the summary: [0] actions at the game's speed, [1] sped-up actions
-        private readonly long[] _sumActions = new long[2], _sumFrames = new long[2], _sumSlow = new long[2], _sumOther = new long[2];
-        private readonly double[] _sumMotion = new double[2], _sumSpeedSeconds = new double[2];
+        // totals since the start, for the summary: [0] actions at the game's speed, [1] sped-up actions, [2] and [3] the same for
+        // the upper body
+        private readonly long[] _sumActions = new long[4], _sumFrames = new long[4], _sumSlow = new long[4], _sumOther = new long[4];
+        private readonly double[] _sumMotion = new double[4], _sumSpeedSeconds = new double[4];
 
         // one line per action the hunter did: the proof of what was changed and what was not
         private void WriteActions()
         {
             while (_speed.Take(out var p))
             {
-                int k = p.Multiplier != 1f ? 1 : 0;
+                int k = (p.Multiplier != 1f ? 1 : 0) + (p.Upper ? 2 : 0);
                 _sumActions[k]++;
                 _sumFrames[k] += p.Frames;
                 _sumSlow[k] += p.SlowFrames;
@@ -563,11 +620,13 @@ namespace AttackFaster
                 _sumMotion[k] += p.Motion;
                 _sumSpeedSeconds[k] += p.SpeedSeconds;
                 string name = p.Set == SpeedHook.WeaponActionSet && p.Names != null ? $"{Weapons.All[p.Names.Weapon].Key}:{p.Names.NameOf(p.Id)}" : "";
-                Write($"{(k == 1 ? "FASTER" : "normal")} {p.Set}:{p.Id} {name} x{p.Multiplier:0.##}  {p.Frames} frames {p.Seconds:0.00} s  " +
+                Write($"{(p.Multiplier != 1f ? "FASTER" : "normal")} {(p.Upper ? "upper body " : "")}{p.Set}:{p.Id} {name} x{p.Multiplier:0.##}  {p.Frames} frames {p.Seconds:0.00} s  " +
                       $"game speed {p.GameMin:0.###}..{p.GameMax:0.###}  written {p.WrittenMin:0.###}..{p.WrittenMax:0.###}" +
                       (p.SlowFrames > 0 ? $"  slow frames (hit-stop) {p.SlowFrames}" : "") +
                       (p.OtherSpeedFrames > 0 ? $"  another speed was used on {p.OtherSpeedFrames} frames" : "") +
-                      (p.MotionFrames > 0 && p.SpeedSeconds > 0 ? $"  motion {p.Motion:0.#} frames, {p.Motion / p.SpeedSeconds:0.#} per second at speed 1" : ""));
+                      (p.MotionFrames > 0 && p.SpeedSeconds > 0 ? $"  motion {p.Motion:0.#} frames, {p.Motion / p.SpeedSeconds:0.#} per second at speed 1" : "") +
+                      (p.Clock > 0 ? $"  waits between shots shorter by {p.Clock:0.00} s" : "") +
+                      (p.Upper && name.Length > 0 ? "  (in ActionSpeeds: by name only)" : ""));
             }
         }
 
@@ -576,13 +635,13 @@ namespace AttackFaster
             if (_w == null) return;
             WriteActions();
             string Rate(int k) => _sumSpeedSeconds[k] > 0 ? $"{_sumMotion[k] / _sumSpeedSeconds[k]:0.0}" : "-";
-            Write($"SUMMARY ({why}), since the start: speed set by the game for the hunter {_speed.Calls} times, {_speed.Changed} of them multiplied; " +
+            Write($"SUMMARY ({why}), since the start: speed set by the game for the hunter {_speed.Calls} times, {_speed.Changed} of them multiplied, {_speed.ChangedUpper} for the upper body only; " +
                   $"calls with another value {_speed.Others}; left-over speeds put back {_speed.Restores}; errors {_errors}; " +
                   $"hook thread {_speed.HookThread}, update thread {Environment.CurrentManagedThreadId}");
-            for (int k = 1; k >= 0; k--)
-                Write($"    {(k == 1 ? "sped-up" : "normal ")} actions {_sumActions[k]}, frames {_sumFrames[k]}, slow frames (hit-stop) {_sumSlow[k]}, frames with another mod's speed {_sumOther[k]}, " +
+            foreach (int k in new[] { 1, 0, 3, 2 })
+                Write($"    {(k % 2 == 1 ? "sped-up" : "normal ")} actions{(k > 1 ? " of the upper body" : "")} {_sumActions[k]}, frames {_sumFrames[k]}, slow frames (hit-stop) {_sumSlow[k]}, frames with another mod's speed {_sumOther[k]}, " +
                       $"motion frames per second at speed 1: {Rate(k)}");
-            Write("    (when the two rates are about the same, the sped-up motions really ran at the written speed)" +
+            Write("    (when the rates are about the same, the sped-up motions really ran at the written speed)" +
                   (_speed.Lost > 0 ? $"; {_speed.Lost} actions are missing in this log" : ""));
         }
     }

@@ -10,6 +10,11 @@
 // Monsters, Palicoes and other characters use the same function. Their calls go through unchanged: only a call for the main
 // player that carries exactly the product the player update has just stored is changed.
 //
+// The upper body: the game runs a second action for it (for example a bowgun shot while the legs go on walking), on animation
+// layers of its own. Their speed is made right after the whole body's, from factors of their own and the one-frame factor that
+// both share. By then the whole body's speed is set, so multiplying the shared factor at that point speeds up the upper body
+// only. When the action of the whole body is a sped-up one, both follow that one, and the upper body's own is not looked at.
+//
 // Thread: the game may run the player update on a worker thread. The hook body only reads two fields the game thread sets,
 // does not allocate, and writes no log itself.
 using System;
@@ -24,11 +29,13 @@ namespace AttackFaster
     internal struct Played
     {
         public ActionNames Names;
+        public bool Upper;                       // an action of the upper body
         public int Set, Id, Frames, SlowFrames, OtherSpeedFrames, MotionFrames;
         public float Multiplier, GameMin, GameMax, WrittenMin, WrittenMax;
         public double Seconds;
         // how far the motion went, and how far it should have gone per unit of motion speed (written speed x seconds)
         public double Motion, SpeedSeconds;
+        public double Clock;                     // seconds taken off a wait between shots
     }
 
     internal sealed unsafe class SpeedHook
@@ -36,6 +43,8 @@ namespace AttackFaster
         // player object
         public const int ActionList = 0x6260, ActionCount = 0x6268, CurrentSet = 0x6274;   // the action number follows the set
         public const int WeaponActionSet = 3;
+        // the same three for the upper body
+        public const int UpperList = 0x6910, UpperCount = 0x6918, UpperSet = 0x6924;
         private const int Layer = 0x468, Blend = 0x470, Param = 0xE470;
         private const int Speed = 0xE17C, Factor = 0xE180, UpperFactor = 0xE190, HitSlow = 0xB2F8, ParamUpper = 0x1EC;
         // animation layers: 0 = the whole body, 1 to 4 = parts of the body. Each has four speed slots, and one more in the blend part.
@@ -43,23 +52,32 @@ namespace AttackFaster
         private static readonly int[] LayerSlots = { 0x11C, 0x2CC, 0x47C, 0x62C };
         private const int LayerFrame = 0x10C, LayerSpeed = 0x11C;
 
+        // The shots of the upper body that wait by a clock in seconds instead of a motion: the shots of one burst of rapid fire, and
+        // wyvernheart. The object of the action: its class (from the start of the exe), its step and the time that is left.
+        private const long BurstClass = 0x33B0FA8, StreamClass = 0x33B13E0;
+        private const int BurstClasses = 5, BurstClassSize = 0x70;             // five classes in a row, all with the same code
+        private const int BurstStep = 0xC8, BurstWaiting = 3, BurstLeft = 0xD8, StreamStep = 0x30, StreamShooting = 2, StreamLeft = 0x98;
+        private const int ActionDelta = 0x0C;                                   // the time of one frame
+
         private const long StoppedMs = 1500;     // without OnUpdate for this long (a menu mod muted the plugin) nothing is sped up
         private const int StaleUpdates = 3, MaxFaults = 20;
 
         // ---- set by the game thread ----
         private long _player;
         private volatile SpeedTable _table;      // null = nothing is sped up
-        private volatile ActionNames _names;     // only for the log
+        private volatile SpeedTable _upperTable; // null = nothing of the upper body alone is sped up
+        private volatile ActionNames _names, _upperNames;   // only for the log
+        public long Exe;                         // the start of the exe; 0 = the waits by a clock stay as they are
         private long _beat = long.MinValue / 2;
         public volatile bool LogOn;
         private volatile SetMotionSpeedFn _original;
 
         // ---- set by the hook ----
-        private long _calls, _changed, _others;
+        private long _calls, _changed, _changedUpper, _others;
         private int _faults, _thread;
         private volatile string _fault;
         private long _lastEntity;
-        private float _lastMultiplier = 1f, _lastGame, _lastWritten, _lastUpperGame, _lastUpperWritten;
+        private float _lastMultiplier = 1f, _lastGame, _lastWritten, _lastStored, _lastUpperGame, _lastUpperWritten;
 
         // ---- game thread only ----
         private long _seenCalls;
@@ -67,6 +85,7 @@ namespace AttackFaster
 
         public long Calls => Volatile.Read(ref _calls);
         public long Changed => Volatile.Read(ref _changed);
+        public long ChangedUpper => Volatile.Read(ref _changedUpper);
         public long Others => Volatile.Read(ref _others);
         public int Faults => Volatile.Read(ref _faults);
         public string Fault => _fault;
@@ -78,14 +97,17 @@ namespace AttackFaster
         public void Beat() => Volatile.Write(ref _beat, Environment.TickCount64);
         public void SetPlayer(long player) => Volatile.Write(ref _player, player);
         public long Player => Volatile.Read(ref _player);
-        public SpeedTable Table { get => _table; set => _table = value; }
+        public SpeedTable Table { get => _table; set { _table = value; if (value == null) _upperTable = null; } }
+        public SpeedTable UpperTable { get => _upperTable; set => _upperTable = value; }
         public ActionNames Names { get => _names; set => _names = value; }
+        public ActionNames UpperNames { get => _upperNames; set => _upperNames = value; }
 
         // The hook body. The original runs exactly once on every path.
         public void OnSetMotionSpeed(nint entity, float speed)
         {
             bool hunter = false;
-            float written = speed, m = 1f;
+            float written = speed, m = 1f, upper = 1f;
+            int upperSet = -1, upperId = -1;
             try
             {
                 if (entity != 0 && entity == Volatile.Read(ref _player))
@@ -96,60 +118,85 @@ namespace AttackFaster
                     {
                         if (!Mem.TryRead((long)entity + CurrentSet, out long action)) action = -1;
                         int set = (int)action, id = (int)(action >> 32);
-                        m = MultiplierOf(entity, set, id);
+                        m = MultiplierOf(entity, set, id, _table, ActionList);
                         if (m != 1f) written = speed * m;
                         if (!float.IsFinite(written)) { written = speed; m = 1f; }
-                        if (LogOn) Follow(entity, set, id, m, speed, written);
+                        if (LogOn) Follow(_body, _names, entity, 0, set, id, m, speed, written);
+
+                        if (Mem.TryRead((long)entity + UpperSet, out action)) { upperSet = (int)action; upperId = (int)(action >> 32); }
+                        // never both: the whole body's multiplier already reaches the layers of the upper body
+                        upper = m != 1f ? m : MultiplierOf(entity, upperSet, upperId, _upperTable, UpperList);
                     }
                 }
             }
-            catch (Exception e) { written = speed; m = 1f; Fail(e); }
+            catch (Exception e) { written = speed; m = upper = 1f; Fail(e); }
 
             CallOriginal(entity, written);
 
             if (!hunter) return;
-            try { Finish(entity, speed, written, m); }
+            try { Finish(entity, speed, written, m, upper, upperSet, upperId); }
             catch (Exception e) { Fail(e); }
         }
 
-        private float MultiplierOf(nint entity, int set, int id)
+        private float MultiplierOf(nint entity, int set, int id, SpeedTable t, int listAt)
         {
-            var t = _table;
             if (t == null || set != WeaponActionSet || id < 0 || id >= t.Speed.Length || Stopped) return 1f;
             float m = t.Speed[id];
             if (m == 1f) return 1f;
             if (Environment.TickCount64 - Volatile.Read(ref _beat) > StoppedMs) return 1f;
             // the table is only right for the list of actions it was made from
-            return Mem.TryRead((long)entity + ActionList, out long list) && list == t.Names.List ? m : 1f;
+            return Mem.TryRead((long)entity + listAt, out long list) && list == t.Names.List ? m : 1f;
         }
 
-        private void Finish(nint entity, float game, float written, float m)
+        private void Finish(nint entity, float game, float written, float m, float upper, int upperSet, int upperId)
         {
             float upperGame = 0, upperWritten = 0;
-            if (m != 1f && Mem.TryRead((long)entity + Factor, out float factor))
+            if ((upper != 1f || LogOn) && Mem.TryRead((long)entity + Factor, out float factor))
             {
-                // the game's own copy of the product: the moving parts of the weapon take their speed from it
-                *(float*)(entity + Speed) = written;
+                // the game's own copy of the product: the moving parts of the weapon take their speed from it, and nothing else does
+                if (upper != 1f) *(float*)(entity + Speed) = game * upper;
                 // The game now sets the layers for parts of the body from this factor and then puts the factor back to 1 (it does
                 // so every frame). Multiplying it keeps those layers in step with the body.
-                float faster = factor * m;
-                *(float*)(entity + Factor) = faster;
-                if (Mem.TryRead((long)entity + UpperFactor, out float upper) && Mem.TryRead((long)entity + HitSlow, out float slow) &&
+                float faster = factor * upper;
+                if (upper != 1f) *(float*)(entity + Factor) = faster;
+                if (Mem.TryRead((long)entity + UpperFactor, out float upperOwn) && Mem.TryRead((long)entity + HitSlow, out float slow) &&
                     Mem.TryRead((long)entity + Param, out long param) && Mem.TryRead(param + ParamUpper, out float own))
                 {
-                    upperGame = upper * factor * own * slow;
-                    upperWritten = upper * faster * own * slow;
+                    upperGame = upperOwn * factor * own * slow;
+                    upperWritten = upperOwn * faster * own * slow;
                 }
             }
+            if (LogOn) FollowUpper(entity, upperSet, upperId, upper, upperGame, upperWritten);
             if (m != 1f) _changed++;
+            else if (upper != 1f) { _changedUpper++; ShortenWait(entity, upperId, upper); }
             _lastEntity = entity;
             _lastGame = game;
             _lastWritten = written;
             _lastUpperGame = upperGame;
             _lastUpperWritten = upperWritten;
-            _lastMultiplier = m;
+            _lastStored = game * upper;
+            _lastMultiplier = upper;
             _thread = Environment.CurrentManagedThreadId;
             Volatile.Write(ref _calls, _calls + 1);
+        }
+
+        // Between the shots of a burst, and between those of wyvernheart, the action counts a time down in seconds. It takes one
+        // frame off by itself; here it loses the rest, so that the wait keeps in step with the motion. The number of shots and what
+        // each costs stay as they are. Runs in the hunter's own update, like the action itself.
+        private void ShortenWait(nint entity, int id, float upper)
+        {
+            if (Exe == 0 || !Mem.TryRead((long)entity + UpperList, out long list) || !Mem.TryRead(list + id * 8L, out long action) ||
+                !Mem.TryRead(action, out long kind)) return;
+            kind -= Exe;
+            int stepAt, waiting, leftAt;
+            if (kind >= BurstClass && kind < BurstClass + BurstClasses * BurstClassSize && (kind - BurstClass) % BurstClassSize == 0)
+                (stepAt, waiting, leftAt) = (BurstStep, BurstWaiting, BurstLeft);
+            else if (kind == StreamClass) (stepAt, waiting, leftAt) = (StreamStep, StreamShooting, StreamLeft);
+            else return;
+            if (!Mem.TryRead(action + stepAt, out int step) || step != waiting || !Mem.TryRead(action + leftAt, out float left) || !(left > 0f) ||
+                !Mem.TryRead(action + ActionDelta, out float frame) || !(frame > 0f && frame < 0.25f)) return;
+            float off = frame * (upper - 1f);
+            if (Mem.TryWrite(action + leftAt, left - off) && LogOn) _upperBody.Now.Clock += off;   // without the log nobody follows the action
         }
 
         private void CallOriginal(nint entity, float speed)
@@ -182,10 +229,10 @@ namespace AttackFaster
             if (_lastMultiplier == 1f || ++_quietUpdates < StaleUpdates) return false;
             _lastMultiplier = 1f;
             long entity = _lastEntity;
-            if (entity == 0 || entity != Volatile.Read(ref _player) || _lastWritten == _lastGame) return false;
+            if (entity == 0 || entity != Volatile.Read(ref _player)) return false;
             long layer = Mem.Ptr(entity + Layer), blend = Mem.Ptr(entity + Blend);
-            int n = PutBack(entity + Speed, _lastWritten, _lastGame);
-            n += PutBackLayer(layer, blend, 0, _lastWritten, _lastGame);
+            int n = _lastStored != _lastGame ? PutBack(entity + Speed, _lastStored, _lastGame) : 0;
+            if (_lastWritten != _lastGame) n += PutBackLayer(layer, blend, 0, _lastWritten, _lastGame);
             if (_lastUpperWritten != _lastUpperGame)
                 for (int i = 1; i <= 4; i++) n += PutBackLayer(layer, blend, i, _lastUpperWritten, _lastUpperGame);
             if (n == 0) return false;
@@ -210,63 +257,78 @@ namespace AttackFaster
         private readonly Played[] _ring = new Played[RingSize];
         private long _put, _taken;
         private int _lost;
-        private Played _now;
-        private long _lastTick;
-        private float _lastFrame, _lastLogWritten;
-        private bool _lastFrameKnown;
+        private sealed class Follower            // one for the whole body, one for the upper body
+        {
+            public Played Now;
+            public long LastTick;
+            public float LastFrame, LastWritten;
+            public bool LastFrameKnown;
+        }
+        private readonly Follower _body = new(), _upperBody = new();
         public int Lost => _lost;
 
-        private void Follow(nint entity, int set, int id, float m, float game, float written)
+        // The upper body has nothing to do most of the time (set 1, action 0): that is not written. Its speed is read from its
+        // first layer, which still has the speed of the frame before.
+        private void FollowUpper(nint entity, int set, int id, float m, float game, float written)
         {
+            if (set == 1 && id == 0 || id < 0) { Push(_upperBody); _upperBody.LastFrameKnown = false; return; }
+            Follow(_upperBody, _upperNames, entity, 1, set, id, m, game, written);
+        }
+
+        private void Follow(Follower f, ActionNames names, nint entity, int layerIndex, int set, int id, float m, float game, float written)
+        {
+            ref Played now = ref f.Now;
             long tick = Stopwatch.GetTimestamp();
-            double dt = _lastTick == 0 ? 0 : (tick - _lastTick) / (double)Stopwatch.Frequency;
-            _lastTick = tick;
+            double dt = f.LastTick == 0 ? 0 : (tick - f.LastTick) / (double)Stopwatch.Frequency;
+            f.LastTick = tick;
             bool gap = dt <= 0 || dt > 0.25;     // loading, cutscene or the log was just switched on
-            if (gap || _now.Frames == 0 || _now.Set != set || _now.Id != id || _now.Multiplier != m)
+            if (gap || now.Frames == 0 || now.Set != set || now.Id != id || now.Multiplier != m)
             {
-                PushNow();
-                _now = new Played { Names = _names, Set = set, Id = id, Multiplier = m, GameMin = game, GameMax = game, WrittenMin = written, WrittenMax = written };
+                Push(f);
+                now = new Played { Names = names, Upper = layerIndex != 0, Set = set, Id = id, Multiplier = m, GameMin = game, GameMax = game, WrittenMin = written, WrittenMax = written };
             }
             else
             {
-                _now.Seconds += dt;
+                now.Seconds += dt;
             }
-            _now.Frames++;
-            if (game < _now.GameMin) _now.GameMin = game;
-            if (game > _now.GameMax) _now.GameMax = game;
-            if (written < _now.WrittenMin) _now.WrittenMin = written;
-            if (written > _now.WrittenMax) _now.WrittenMax = written;
-            if (game < 0.5f) _now.SlowFrames++;
+            now.Frames++;
+            if (game < now.GameMin) now.GameMin = game;
+            if (game > now.GameMax) now.GameMax = game;
+            if (written < now.WrittenMin) now.WrittenMin = written;
+            if (written > now.WrittenMax) now.WrittenMax = written;
+            if (game < 0.5f) now.SlowFrames++;
 
             // what the animation did with the speed of the frame before
             long layer = Mem.Ptr((long)entity + Layer);
+            if (layer != 0) layer += (long)layerIndex * LayerSize;
             bool known = false;
             float frame = 0;
             if (layer != 0 && Mem.TryRead(layer + LayerFrame, out frame) && Mem.TryRead(layer + LayerSpeed, out float used))
             {
                 known = float.IsFinite(frame);
-                if (!gap && _lastFrameKnown && known)
+                if (!gap && f.LastFrameKnown && known)
                 {
-                    if (used != _lastLogWritten) _now.OtherSpeedFrames++;   // another mod's speed was used
-                    else if (_now.Frames > 1 && frame > _lastFrame)         // within one action and one motion
+                    if (used != f.LastWritten) now.OtherSpeedFrames++;      // another mod's speed was used
+                    else if (now.Frames > 1 && frame > f.LastFrame)         // within one action and one motion
                     {
-                        _now.Motion += frame - _lastFrame;
-                        _now.SpeedSeconds += _lastLogWritten * dt;
-                        _now.MotionFrames++;
+                        now.Motion += frame - f.LastFrame;
+                        now.SpeedSeconds += f.LastWritten * dt;
+                        now.MotionFrames++;
                     }
                 }
             }
-            _lastFrame = frame;
-            _lastFrameKnown = known;
-            _lastLogWritten = written;
+            f.LastFrame = frame;
+            f.LastFrameKnown = known;
+            f.LastWritten = written;
         }
 
-        private void PushNow()
+        private void Push(Follower f)
         {
-            if (_now.Frames == 0) return;
+            if (f.Now.Frames == 0) return;
             long put = _put;
-            if (put - Volatile.Read(ref _taken) >= RingSize) { _lost++; return; }
-            _ring[put % RingSize] = _now;
+            if (put - Volatile.Read(ref _taken) >= RingSize) { _lost++; f.Now.Frames = 0; return; }
+            _ring[put % RingSize] = f.Now;
+            f.Now.Frames = 0;
             Volatile.Write(ref _put, put + 1);
         }
 

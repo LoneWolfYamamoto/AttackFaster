@@ -7,9 +7,13 @@
 //   Draw    attacks that draw the weapon, and the plain jump attack with its landing: the weapon's speed, only while
 //           DrawAttacks is on
 //   Charge  charging poses (ChargeSpeed). The great sword charges on a timer, so a faster pose does not make it charge faster.
-//   Reload  reloading (ReloadSpeed)
+//   Reload  reloading: the weapon's speed, only while Reloads is on; at least ReloadSpeed
 //   Morph   changing the weapon's form without an attack (MorphSpeed)
 // Sword and shield: the clutch claw uppercut (CLAW_UPPER_*) is not listed; SnsClawInstant looks after its speed.
+//
+// A second list per weapon holds the actions of the upper body alone, with names such as "WP_13_BUST::SHOOT". They play while
+// the legs go on aiming or walking. Only the bow and the bowguns shoot, charge and reload that way (Weapons.Upper below). The
+// lists of the other weapons have nothing but sheathing, slinger, clutch claw and the orders to the kinsect.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -220,7 +224,7 @@ namespace AttackFaster
                 [Group.Charge] =
                     "SWORD_CHARGE SWORD_BOTTLE_CHARGE",
                 [Group.Reload] =
-                    "BOTTLE_RELOAD",
+                    "BOTTLE_RELOAD BOTTLE_RELOAD_FAIL",
             },
             // 10 Insect Glaive
             new WeaponActions("InsectGlaive")
@@ -247,6 +251,8 @@ namespace AttackFaster
                 [Group.Charge] =
                     "IDLE_TO_CHARGE MOVE_TO_CHARGE CHARGE_IDLE CHARGE_WALK CHARGE_WALK_END SHOOT_KONSHIN_READY " +
                     "AIR_CHARGE_WP_ON AIR_CHARGE AIR_CHARGE_FROM_STICK_ATTACK",
+                [Group.Reload] =
+                    "BOTTLE",
             },
             // 12 Heavy Bowgun
             new WeaponActions("HeavyBowgun")
@@ -258,7 +264,8 @@ namespace AttackFaster
                 [Group.Draw] =
                     "JUMP_ON JUMP_SP_ON LANDING_JUMP_ATTACK",
                 [Group.Reload] =
-                    "RELOAD_MIDDLE RELOAD_HIGH MORTAR_TO_IDLE_RELOAD",
+                    "RELOAD_MIDDLE RELOAD_HIGH MORTAR_TO_IDLE_RELOAD JUMP_ATTACK_RELOAD LAND_RELOADING LAND_RELOADED " +
+                    "NORMAL_TO_SPECIAL",
             },
             // 13 Light Bowgun
             new WeaponActions("LightBowgun")
@@ -270,7 +277,43 @@ namespace AttackFaster
                 [Group.Draw] =
                     "JUMP_ON JUMP_SP_ON LANDING_JUMP_ATTACK",
                 [Group.Reload] =
-                    "RELOAD_MIDDLE RELOAD_HIGH",
+                    "RELOAD_MIDDLE RELOAD_HIGH JUMP_ATTACK_RELOAD LAND_RELOADING LAND_RELOADED",
+            },
+        };
+
+        // The same for the actions of the upper body; null = the weapon has none that is sped up. Not listed, as in the lists above:
+        // sheathing, slinger, clutch claw and pulling the trigger of an empty gun (EMPTY). The light bowgun's actions for switching to
+        // and from special ammo have no motion, so there is nothing to speed up.
+        public static readonly WeaponActions[] Upper =
+        {
+            null, null, null, null, null, null, null, null, null, null, null,
+            // 11 Bow
+            new WeaponActions("Bow")
+            {
+                [Group.Attack] =
+                    "SHOOT CHARGE_STEP_MAX_SHOOT",
+                [Group.Charge] =
+                    "CHARGE QUICK_CHARGE NO_MOTION_CHARGE TEMP_CHARGE TEMP_CHARGE_CONTINUE",
+                [Group.Reload] =
+                    "BOTTLE_SET BOTTLE_RELEASE",
+            },
+            // 12 Heavy Bowgun
+            new WeaponActions("HeavyBowgun")
+            {
+                [Group.Attack] =
+                    "SHOOT SHOOT_MIDDLE SHOOT_RELOAD SHOOT_RAPID SHOOT_RAPID_MIDDLE SHOOT_FLAME SHOOT_FLAME_END " +
+                    "SHOOT_GATLING SHOOT_GATLING_END SHOOT_GATLING_NO_SHOOT_END",
+                [Group.Reload] =
+                    "RELOAD RELOAD_MIDDLE SPECIAL_TO_NORMAL",
+            },
+            // 13 Light Bowgun
+            new WeaponActions("LightBowgun")
+            {
+                [Group.Attack] =
+                    "SHOOT SHOOT_MIDDLE SHOOT_RELOAD SHOOT_RAPID SHOOT_RAPID_MIDDLE SHOOT_FLAME SHOOT_FLAME_END " +
+                    "DETONATE_BOMB SHOOT_GATLING SHOOT_GATLING_MIDDLE",
+                [Group.Reload] =
+                    "RELOAD RELOAD_MIDDLE",
             },
         };
 
@@ -288,24 +331,28 @@ namespace AttackFaster
     internal sealed class ActionNames
     {
         public const int MinCount = 66, MaxCount = 400;   // the game's own lists have 110 to 180 entries
+        public const int UpperMinCount = 8, UpperMaxCount = 64;   // those of the upper body have 8 to 22
+        public bool Upper;                                // the list of the upper body ("WP_nn_BUST::NAME")
         public long List;
         public long[] Actions;
         public int Weapon;
         public string[] Names;                            // without "WP_nn::"; null = no usable name
 
-        // splits "WP_nn::NAME"; false when the text has another form
-        public static bool Split(string full, out int weapon, out string name)
+        // splits "WP_nn::NAME", or for the upper body "WP_nn_BUST::NAME"; false when the text has another form
+        public static bool Split(string full, out int weapon, out string name, bool upper = false)
         {
             weapon = -1; name = null;
-            if (full == null || full.Length < 8 || !full.StartsWith("WP_", StringComparison.Ordinal) || full[5] != ':' || full[6] != ':') return false;
+            string middle = upper ? "_BUST::" : "::";
+            if (full == null || full.Length <= 5 + middle.Length || !full.StartsWith("WP_", StringComparison.Ordinal) ||
+                string.CompareOrdinal(full, 5, middle, 0, middle.Length) != 0) return false;
             if (!int.TryParse(full.AsSpan(3, 2), NumberStyles.None, CultureInfo.InvariantCulture, out weapon)) return false;
-            name = full.Substring(7);
+            name = full.Substring(5 + middle.Length);
             return true;
         }
 
         // full = the texts as read from the game, by action number (null = not readable). Every name must belong to the same
         // weapon; otherwise nothing is used (the list is being changed, or it is not what this mod knows).
-        public static ActionNames From(long list, long[] actions, string[] full, out string why)
+        public static ActionNames From(long list, long[] actions, string[] full, out string why, bool upper = false)
         {
             var names = new string[full.Length];
             int weapon = -1, known = 0;
@@ -313,15 +360,15 @@ namespace AttackFaster
             for (int i = 0; i < full.Length; i++)
             {
                 if (full[i] == null) continue;
-                if (!Split(full[i], out var w, out var n)) { why = $"action {i} has the unknown name '{full[i]}'"; return null; }
+                if (!Split(full[i], out var w, out var n, upper)) { why = $"action {i} has the unknown name '{full[i]}'"; return null; }
                 if (weapon < 0) weapon = w;
                 else if (w != weapon) { why = $"action {i} belongs to weapon {w}, the others to weapon {weapon}"; return null; }
                 names[i] = n;
                 known++;
             }
             if (weapon < 0 || weapon >= Weapons.Count) { why = weapon < 0 ? "no action has a name" : $"weapon {weapon} is not known"; return null; }
-            if (known < MinCount) { why = $"only {known} of {full.Length} actions have a name"; return null; }
-            return new ActionNames { List = list, Actions = actions, Weapon = weapon, Names = names };
+            if (known < (upper ? UpperMinCount : MinCount)) { why = $"only {known} of {full.Length} actions have a name"; return null; }
+            return new ActionNames { Upper = upper, List = list, Actions = actions, Weapon = weapon, Names = names };
         }
 
         public string NameOf(int id) => id >= 0 && id < Names.Length ? Names[id] ?? "?" : "?";
@@ -330,13 +377,16 @@ namespace AttackFaster
     // The multiplier of every action number of one weapon. Never changed after it was made; the hook reads it.
     internal sealed class SpeedTable
     {
+        private static readonly Dictionary<string, Group> NoNames = new();
         public ActionNames Names;
         public float[] Speed;
 
-        public static SpeedTable Build(ActionNames names, Config c, List<string> notes)
+        // other = the names of the weapon's other list (whole body or upper body). A name in ActionSpeeds counts for both lists,
+        // a number only for the whole body.
+        public static SpeedTable Build(ActionNames names, Config c, List<string> notes, ActionNames other = null)
         {
             var weapon = Weapons.All[names.Weapon];
-            var byName = weapon.ByName;
+            var byName = names.Upper ? Weapons.Upper[names.Weapon]?.ByName ?? NoNames : weapon.ByName;
             var speed = new float[names.Names.Length];
             var perGroup = new int[6];
             var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -352,7 +402,7 @@ namespace AttackFaster
                     Group.Attack => c.GetSpeed(names.Weapon),
                     Group.Draw => c.DrawAttacks ? c.GetSpeed(names.Weapon) : 1f,
                     Group.Charge => c.ChargeSpeed,
-                    Group.Reload => c.ReloadSpeed,
+                    Group.Reload => c.GetReloadSpeed(names.Weapon),
                     Group.Morph => c.MorphSpeed,
                     _ => 1f,
                 });
@@ -361,18 +411,21 @@ namespace AttackFaster
             foreach (var (weaponOfKey, id, name, value) in Overrides(c.ActionSpeeds, null))
             {
                 if (weaponOfKey != names.Weapon) continue;
+                if (name == null && names.Upper) continue;
                 int at = name == null ? id : Array.IndexOf(names.Names, name);
+                if ((at < 0 || at >= speed.Length) && (names.Upper || name != null && other != null && Array.IndexOf(other.Names, name) >= 0)) continue;
                 if (at < 0 || at >= speed.Length) { notes?.Add($"ActionSpeeds: {weapon.Key} has no action '{name ?? id.ToString(CultureInfo.InvariantCulture)}'"); continue; }
                 speed[at] = Config.Clamp(value);
                 single++;
             }
             if (notes != null)
             {
-                notes.Add($"{weapon.Key}: {speed.Length} actions; attack {perGroup[1]} at x{c.GetSpeed(names.Weapon):0.##}, draw {perGroup[2]} {(c.DrawAttacks ? "too" : "off")}, " +
-                          $"charge {perGroup[3]} at x{c.ChargeSpeed:0.##}, reload {perGroup[4]} at x{c.ReloadSpeed:0.##}, morph {perGroup[5]} at x{c.MorphSpeed:0.##}, single {single}");
+                string list = weapon.Key + (names.Upper ? ", upper body" : "");
+                notes.Add($"{list}: {speed.Length} actions; attack {perGroup[1]} at x{c.GetSpeed(names.Weapon):0.##}, draw {perGroup[2]} {(c.DrawAttacks ? "too" : "off")}, " +
+                          $"charge {perGroup[3]} at x{c.ChargeSpeed:0.##}, reload {perGroup[4]} at x{c.GetReloadSpeed(names.Weapon):0.##}, morph {perGroup[5]} at x{c.MorphSpeed:0.##}, single {single}");
                 var missing = new List<string>();
                 foreach (var n in byName.Keys) if (!seen.Contains(n)) missing.Add(n);
-                if (missing.Count > 0) notes.Add($"{weapon.Key}: not in the game's list, so not sped up: {string.Join(" ", missing)}");
+                if (missing.Count > 0) notes.Add($"{list}: not in the game's list, so not sped up: {string.Join(" ", missing)}");
             }
             return new SpeedTable { Names = names, Speed = speed };
         }

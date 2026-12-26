@@ -1,4 +1,4 @@
-# Attack Faster with Any Weapon (AttackFaster) 1.0.0
+# Attack Faster with Any Weapon (AttackFaster) 1.1.0
 
 Speeds up the attack motions of all 14 weapons (1.5x by default, 1.3x for the bow and bowguns), with a separate speed from 1x to 5x for each weapon.
 
@@ -6,7 +6,8 @@ Speeds up the attack motions of all 14 weapons (1.5x by default, 1.3x for the bo
 
 - Speeds up the attack motions of all 14 weapons. Attacks that draw the weapon and jump attacks are included.
 - Each weapon has its own speed, from 1x (the game's own) to 5x.
-- Charging, reloading and the Switch Axe's morph without an attack keep the game's speed by default. They have their own settings.
+- Reloading uses the weapon's speed as well (bowguns, bow coatings, Gunlance, and the phials of the Switch Axe and Charge Blade). You can switch this off.
+- Charging and the Switch Axe's morph without an attack keep the game's speed by default. They have their own settings.
 - Only your own hunter is affected. Walking, dodging, items and damage per hit are not changed.
 
 ## Requirements
@@ -24,6 +25,7 @@ Speeds up the attack motions of all 14 weapons (1.5x by default, 1.3x for the bo
 
 - Install the mod and it works. No key is needed.
 - `F5`: opens the settings menu. Most settings below can be changed there while you play.
+- In the menu, one slider sets all melee weapons at once and another the bow and bowguns. There is also a slider for each weapon.
 
 ## Settings
 
@@ -47,10 +49,11 @@ Speeds up the attack motions of all 14 weapons (1.5x by default, 1.3x for the bo
 | `SpeedHeavyBowgun` | `1.3` | Attack speed of the Heavy Bowgun, 1 to 5. |
 | `SpeedBow` | `1.3` | Attack speed of the Bow, 1 to 5. |
 | `DrawAttacks` | `true` | Attacks that draw the weapon and plain jump attacks get the weapon's speed too. |
-| `ChargeSpeed` | `1` | Speed of the charging motion, 1 to 5. The Great Sword still needs the same time to reach each charge level. |
-| `ReloadSpeed` | `1` | Speed of reloading, 1 to 5. |
+| `Reloads` | `true` | Reloading uses the weapon's speed as well: the bowguns, the bow's coatings, the Gunlance, and the phials of the Switch Axe and the Charge Blade. With the Heavy Bowgun, also switching to and from special ammo. `false`: reloading has only the speed of `ReloadSpeed`. |
+| `ChargeSpeed` | `1` | Speed of the charging motion, 1 to 5. The Great Sword and the bow still need the same time to reach each charge level. |
+| `ReloadSpeed` | `1` | Lowest speed of reloading, 1 to 5. With `Reloads` on, the faster one of this and the weapon's speed counts. |
 | `MorphSpeed` | `1` | Speed of the Switch Axe's morph without an attack, 1 to 5. Morph attacks use the weapon's own speed. |
-| `ActionSpeeds` | `{}` | Speed of single actions, for example `{ "LongSword:FINISH_ATTACK": 1.0, "SwordAndShield:70": 2.0 }`. 1 to 5; comes before all settings above. Not in the menu: edit it in the json while the game is closed. With `WriteLog` on, the log shows the name and number of every action. |
+| `ActionSpeeds` | `{}` | Speed of single actions, for example `{ "LongSword:FINISH_ATTACK": 1.0, "SwordAndShield:70": 2.0 }`. 1 to 5; comes before all settings above. Not in the menu: edit it in the json while the game is closed. With `WriteLog` on, the log shows the name and number of every action. For actions the log calls "upper body", write the name, not the number. |
 | `Language` | `"en"` | Language of the mod's texts, `"en"` or `"ja"`. Follows the language of the F5 menu. |
 | `WriteLog` | `false` | `true` writes a log to `nativePC\plugins\CSharp\AttackFaster\logs\`. `false`: no log file or folder is created. |
 
@@ -72,7 +75,7 @@ Speeds up the attack motions of all 14 weapons (1.5x by default, 1.3x for the bo
 
 ## Works well with
 
-- **DualBladesSpeed** (faster Dual Blades attacks and Demon Mode movement): with both installed, DualBladesSpeed sets the speed of the Dual Blades and this mod that of the other 13 weapons.
+- **DualBladesSpeed** (faster Dual Blades attacks and Demon Mode movement): with both installed, DualBladesSpeed sets the speed of the Dual Blades and this mod that of the other 13 weapons. Use both in the same version, for SharpPluginLoader or for Stracker's Loader.
 
 ## Uninstallation
 
@@ -110,7 +113,8 @@ Source: https://github.com/LoneWolfYamamoto/AttackFaster
 
 - 全 14 武器の攻撃モーションを速くします。抜刀攻撃とジャンプ攻撃も含みます。
 - 速さは武器ごとに、1 倍（ゲームのまま）〜5 倍で決められます。
-- 溜め、リロード、スラッシュアックスの攻撃を伴わない変形は、初期設定ではゲームのままの速さです。別の設定で速くできます。
+- リロードも、武器ごとに決めた速さで速くなります（ボウガン、弓のビン、ガンランス、スラッシュアックスとチャージアックスのビン）。オフにもできます。
+- 溜めと、スラッシュアックスの攻撃を伴わない変形は、初期設定ではゲームのままの速さです。別の設定で速くできます。
 - 効くのは自分のハンターだけです。移動、回避、アイテムの使用、1 発のダメージは変えません。
 
 ### 使い方
@@ -123,7 +127,9 @@ Source: https://github.com/LoneWolfYamamoto/AttackFaster
 - `SpeedGreatSword`、`SpeedLongSword`、`SpeedBow` など、武器ごとに 1 つ（初期値 `1.5`、弓とボウガンは `1.3`）：攻撃の速さ。1〜5 で決めます。
 - メニューでは、近接武器と、弓・ボウガンの速さを、それぞれ 1 つのバーでまとめて変えられます。武器ごとのバーもあります。
 - `DrawAttacks`（初期値 `true`）：抜刀攻撃とふつうのジャンプ攻撃も速くします。
-- `ChargeSpeed`、`ReloadSpeed`、`MorphSpeed`（初期値はどれも `1`）：溜めの動き、リロード、スラッシュアックスの攻撃を伴わない変形の速さ。1〜5 で決めます。大剣は、溜めの段階が上がるまでの時間は変わりません。
+- `Reloads`（初期値 `true`）：リロードも、武器ごとに決めた速さにします。
+- `ReloadSpeed`（初期値 `1`）：リロードの最低の速さ。1〜5 で決めます。`Reloads` がオンなら、武器の速さと比べて速いほうになります。オフなら、この速さだけになります。
+- `ChargeSpeed`、`MorphSpeed`（初期値はどちらも `1`）：溜めの動きと、スラッシュアックスの攻撃を伴わない変形の速さ。1〜5 で決めます。大剣と弓は、溜めの段階が上がるまでの時間は変わりません。
 
 全設定は上の英語の Settings の表にあります。
 
@@ -137,7 +143,7 @@ Source: https://github.com/LoneWolfYamamoto/AttackFaster
 
 ### おすすめの組み合わせ
 
-- DualBladesSpeed（双剣の攻撃と鬼人化中の動きを速くする MOD）：両方入れると、双剣の速さは DualBladesSpeed が決め、ほかの 13 武器はこの MOD が決めます。
+- DualBladesSpeed（双剣の攻撃と鬼人化中の動きを速くする MOD）：両方入れると、双剣の速さは DualBladesSpeed が決め、ほかの 13 武器はこの MOD が決めます。2 つとも同じ版（どちらも SharpPluginLoader 版か、どちらも Stracker's Loader 版）でそろえてください。
 
 ### クレジット
 

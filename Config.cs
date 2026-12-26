@@ -34,13 +34,18 @@ namespace AttackFaster
         // speed. Special jump attacks, most sliding attacks and the long sword's first spirit slash do not depend on this.
         public bool DrawAttacks { get; set; } = true;
 
-        // Other motions, for every weapon that has them (1 = the game's own speed).
+        // true = reloading gets the weapon's speed too. false = it has only the speed of ReloadSpeed below.
+        public bool Reloads { get; set; } = true;
+
+        // Other motions, for every weapon that has them (1 = the game's own speed). ReloadSpeed is the least speed of reloading: with
+        // Reloads on, the faster one of the two counts.
         public float ChargeSpeed { get; set; } = 1f;
         public float ReloadSpeed { get; set; } = 1f;
         public float MorphSpeed { get; set; } = 1f;
 
         // The speed of single actions, for example { "LongSword:FINISH_ATTACK": 1.0, "SwordAndShield:70": 2.0 }.
         // It comes before all the settings above. With WriteLog on, the log shows the name and number of every action.
+        // A number means an action of the whole body. The actions the log calls "upper body" have numbers of their own: write their name.
         public Dictionary<string, float> ActionSpeeds { get; set; } = new();
 
         // Language of the settings screen: "en" or "ja".
@@ -57,6 +62,8 @@ namespace AttackFaster
             5 => SpeedHuntingHorn, 6 => SpeedLance, 7 => SpeedGunlance, 8 => SpeedSwitchAxe, 9 => SpeedChargeBlade,
             10 => SpeedInsectGlaive, 11 => SpeedBow, 12 => SpeedHeavyBowgun, 13 => SpeedLightBowgun, _ => 1f,
         });
+
+        public float GetReloadSpeed(int weapon) => Reloads ? Math.Max(GetSpeed(weapon), Clamp(ReloadSpeed)) : Clamp(ReloadSpeed);
 
         public void SetSpeed(int weapon, float v)
         {
@@ -112,7 +119,7 @@ namespace AttackFaster
                     : Config.Clamp(i == Weapons.Count ? c.ChargeSpeed : i == Weapons.Count + 1 ? c.ReloadSpeed : c.MorphSpeed);
                 if (_v[i] != now) { _v[i] = now; changed = true; }
             }
-            int flags = (c.Enabled ? 1 : 0) | (c.DrawAttacks ? 2 : 0) | (c.Japanese ? 4 : 0) | (c.WriteLog ? 8 : 0);
+            int flags = (c.Enabled ? 1 : 0) | (c.DrawAttacks ? 2 : 0) | (c.Japanese ? 4 : 0) | (c.WriteLog ? 8 : 0) | (c.Reloads ? 16 : 0);
             if (_flags != flags) { _flags = flags; changed = true; }
             return changed;
         }
